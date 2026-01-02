@@ -1,0 +1,177 @@
+CREATE DATABASE IF NOT EXISTS iot_analytics;
+
+USE iot_analytics;
+
+CREATE TABLE dim_time (
+    time_id INT PRIMARY KEY,
+    date DATE NOT NULL,
+    year INT,
+    month INT,
+    day INT,
+    hour INT,
+    weekday VARCHAR(10)
+);
+
+CREATE TABLE dim_device (
+    device_id INT AUTO_INCREMENT PRIMARY KEY,
+    device_code VARCHAR(50) UNIQUE,
+    device_type VARCHAR(50),
+    firmware_version VARCHAR(20),
+    install_date DATE,
+    status VARCHAR(20)
+);
+
+CREATE TABLE dim_sensor (
+    sensor_id INT AUTO_INCREMENT PRIMARY KEY,
+    sensor_type VARCHAR(50),
+    unit VARCHAR(20),
+    min_threshold DECIMAL(10,2),
+    max_threshold DECIMAL(10,2)
+);
+
+CREATE TABLE dim_location (
+    location_id INT AUTO_INCREMENT PRIMARY KEY,
+    country VARCHAR(50),
+    state VARCHAR(50),
+    city VARCHAR(50),
+    site VARCHAR(100)
+);
+
+CREATE TABLE fact_sensor_event (
+    event_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    time_id INT,
+    device_id INT,
+    sensor_id INT,
+    location_id INT,
+    sensor_value DECIMAL(10,2),
+    is_anomaly BOOLEAN,
+    
+    FOREIGN KEY (time_id) REFERENCES dim_time(time_id),
+    FOREIGN KEY (device_id) REFERENCES dim_device(device_id),
+    FOREIGN KEY (sensor_id) REFERENCES dim_sensor(sensor_id),
+    FOREIGN KEY (location_id) REFERENCES dim_location(location_id)
+);
+SHOW TABLES;
+
+SHOW TABLE STATUS WHERE Name='dim_time';
+
+CREATE INDEX idx_fact_time ON fact_sensor_event(time_id);
+CREATE INDEX idx_fact_device ON fact_sensor_event(device_id);
+CREATE INDEX idx_fact_sensor ON fact_sensor_event(sensor_id);
+CREATE INDEX idx_fact_location ON fact_sensor_event(location_id);
+
+INSERT INTO dim_time
+SELECT
+    ROW_NUMBER() OVER() AS time_id,
+    dt AS date,
+    YEAR(dt),
+    MONTH(dt),
+    DAY(dt),
+    HOUR(dt),
+    DAYNAME(dt)
+FROM (
+    SELECT TIMESTAMP('2025-01-01 00:00:00') + INTERVAL seq HOUR AS dt
+    FROM (
+        SELECT @row := @row + 1 AS seq
+        FROM information_schema.tables, (SELECT @row := -1) r
+        LIMIT 8760
+    ) t
+) x;
+
+TRUNCATE TABLE dim_time;
+INSERT INTO dim_time
+SELECT
+    seq + 1 AS time_id,
+    dt AS date,
+    YEAR(dt),
+    MONTH(dt),
+    DAY(dt),
+    HOUR(dt),
+    DAYNAME(dt)
+FROM (
+    SELECT 
+        @row := @row + 1 AS seq,
+        TIMESTAMP('2025-01-01 00:00:00') + INTERVAL @row HOUR AS dt
+    FROM information_schema.tables,
+         (SELECT @row := -1) r
+    LIMIT 8760
+) x;
+
+INSERT INTO dim_device (device_code, device_type, firmware_version, install_date, status)
+SELECT
+    CONCAT('DEV_', seq),
+    ELT(1 + RAND()*3, 'Thermostat', 'WeatherNode', 'IndustrialSensor'),
+    CONCAT('v', FLOOR(1 + RAND()*5), '.', FLOOR(RAND()*10)),
+    DATE_SUB(CURDATE(), INTERVAL FLOOR(RAND()*1000) DAY),
+    ELT(1 + RAND()*2, 'ACTIVE', 'INACTIVE')
+FROM (
+    SELECT @d := @d + 1 AS seq
+    FROM information_schema.tables, (SELECT @d := 0) r
+    LIMIT 10000
+) t;
+
+INSERT INTO dim_sensor (sensor_type, unit, min_threshold, max_threshold)
+VALUES
+('Temperature', 'Celsius', -20, 80),
+('Humidity', '%', 0, 100),
+('Pressure', 'hPa', 900, 1100);
+
+INSERT INTO dim_location (country, state, city, site)
+VALUES
+('India', 'UP', 'Prayagraj', 'Plant A'),
+('India', 'MH', 'Pune', 'Plant B'),
+('USA', 'CA', 'San Jose', 'Warehouse 1');
+
+
+INSERT INTO fact_sensor_event
+(time_id, device_id, sensor_id, location_id, sensor_value, is_anomaly)
+SELECT
+    FLOOR(1 + RAND()*8760),
+    FLOOR(1 + RAND()*10000),
+    FLOOR(1 + RAND()*3),
+    FLOOR(1 + RAND()*3),
+    ROUND(RAND()*100, 2),
+    IF(RAND() > 0.98, TRUE, FALSE)
+FROM (
+    SELECT 1
+    FROM information_schema.tables t1,
+         information_schema.tables t2
+    LIMIT 5000000
+) x;
+
+SELECT
+    t.date,
+    AVG(f.sensor_value) AS avg_temp
+FROM fact_sensor_event f
+JOIN dim_time t ON f.time_id = t.time_id
+JOIN dim_sensor s ON f.sensor_id = s.sensor_id
+WHERE s.sensor_type = 'Temperature'
+GROUP BY t.date;
+
+SELECT
+    d.device_code,
+    COUNT(*) AS anomaly_count
+FROM fact_sensor_event f
+JOIN dim_device d ON f.device_id = d.device_id
+WHERE f.is_anomaly = TRUE
+GROUP BY d.device_code
+ORDER BY anomaly_count DESC;
+
+SELECT
+    t.hour,
+    AVG(f.sensor_value) AS avg_value
+FROM fact_sensor_event f
+JOIN dim_time t ON f.time_id = t.time_id
+GROUP BY t.hour
+ORDER BY t.hour;
+
+SELECT
+    l.city,
+    s.sensor_type,
+    AVG(f.sensor_value) avg_value
+FROM fact_sensor_event f
+JOIN dim_location l ON f.location_id = l.location_id
+JOIN dim_sensor s ON f.sensor_id = s.sensor_id
+GROUP BY l.city, s.sensor_type;
+
+
